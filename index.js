@@ -751,18 +751,26 @@ export function apply(ctx, config = {}) {
     },
   }), 'serena-manager.tool');
 
-  const guard = req => {
+  const guard = (req, peer) => {
+    // Desktop and browser sessions have their own authenticated owner Peers.
+    // browserPeer is for in-process callers, not the identity of a network user.
+    if (peer !== undefined) return peer?.principal?.kind === 'owner' ? null : 403;
+
+    // Older WebServers pass only (req, res); retain their explicit admission check.
     const admission = ctx.connection.admit(req);
     if ('rejection' in admission) return admission.rejection;
-    if (admission.peer.id !== ctx.connection.browserPeer.id) return 403;
+    if (!admission.peer?.id || admission.peer.id !== ctx.connection.browserPeer.id) return 403;
+    if (admission.peer.principal && admission.peer.principal.kind !== 'owner') return 403;
     return null;
   };
 
+  let snapshotServed = false;
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/serena-manager/snapshot',
-    async handler(req, res) {
-      const rejection = guard(req);
+    auth: 'required',
+    async handler(req, res, peer) {
+      const rejection = guard(req, peer);
       if (rejection !== null) { res.writeHead(rejection, headers); res.end('{"error":"owner browser required"}'); return; }
       if (req.method !== 'GET') { res.writeHead(405, { ...headers, Allow: 'GET' }); res.end('{}'); return; }
       try {
@@ -771,6 +779,10 @@ export function apply(ctx, config = {}) {
         const body = JSON.stringify(await snapshot());
         res.writeHead(200, headers);
         res.end(body);
+        if (!snapshotServed) {
+          snapshotServed = true;
+          trace('first owner snapshot served');
+        }
       } catch (error) {
         res.writeHead(503, headers);
         res.end(JSON.stringify({ error: String(error?.message ?? error) }));
@@ -781,10 +793,11 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/serena-manager/manage',
-    async handler(req, res) {
+    auth: 'required',
+    async handler(req, res, peer) {
       const reply = (status, value) => { res.writeHead(status, headers); res.end(JSON.stringify(value)); };
       trace(`manage ${req.method} origin=${req.headers.origin ?? '-'} host=${req.headers.host ?? '-'} ct=${req.headers['content-type'] ?? '-'} site=${req.headers['sec-fetch-site'] ?? '-'}`);
-      const rejection = guard(req);
+      const rejection = guard(req, peer);
       if (rejection !== null) trace(`manage rejected by guard: ${rejection}`);
       if (rejection !== null) { reply(rejection, { application: 'failed', error: { code: 'owner-required' } }); return; }
       if (req.method !== 'POST') { res.writeHead(405, { ...headers, Allow: 'POST' }); res.end('{}'); return; }
@@ -841,4 +854,3 @@ export function apply(ctx, config = {}) {
     },
   }), 'serena-manager.route-manage');
 }
-

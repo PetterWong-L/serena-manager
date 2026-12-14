@@ -42,7 +42,7 @@ async function boot(storageDir) {
   return { mod, ctx, routes, tools };
 }
 
-async function getSnapshot(routes) {
+async function getSnapshot(routes, peer) {
   const route = routes.get('exact:/serena-manager/snapshot');
   assert.ok(route, '/serena-manager/snapshot route registered');
   const res = {
@@ -51,7 +51,7 @@ async function getSnapshot(routes) {
     writeHead(code) { this.statusCode = code; },
     end(body) { this.body = JSON.parse(body); },
   };
-  await route.handler({ method: 'GET', headers: { host: 'localhost:1' } }, res);
+  await route.handler({ method: 'GET', headers: { host: 'localhost:1' } }, res, peer);
   return res;
 }
 
@@ -73,6 +73,19 @@ async function getSnapshot(routes) {
   assert.ok(res.body.totals && typeof res.body.totals.projects === 'number');
   assert.equal(res.body.runtimeOperation, null);
   assert.ok(existsSync(join(dir, 'load.log')), 'trace log lives in the storage dir');
+}
+
+// Desktop authenticates as a distinct owner, not Connection's in-process browserPeer.
+{
+  const { routes, ctx } = await boot(mkdtempSync(join(tmpdir(), 'sm-desktop-')));
+  const desktop = { id: 'desktop', principal: { kind: 'owner' } };
+  let admissions = 0;
+  ctx.connection.admit = () => { admissions++; return { peer: desktop }; };
+  assert.equal((await getSnapshot(routes, desktop)).statusCode, 200);
+  for (const peer of [{ id: 'owner', principal: { kind: 'guest' } }, { id: 'owner' }]) {
+    assert.equal((await getSnapshot(routes, peer)).statusCode, 403);
+  }
+  assert.equal(admissions, 0, 'use the peer already admitted by WebServer');
 }
 
 // A corrupt state file is preserved for inspection instead of silently wiping projects.

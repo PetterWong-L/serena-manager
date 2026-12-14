@@ -149,13 +149,17 @@ for (const action of ['install', 'uninstall']) {
 // HTTP guards preserved; owner requests may omit Origin; foreign/cross-site/other peer denied.
 {
   const h = await harness({ installed: true });
-  async function request(extra = {}) {
+  async function request(extra = {}, peer) {
     const req = { method: 'POST', headers: { host: 'localhost:1234', 'content-type': 'application/json', ...extra.headers }, ...extra,
       async *[Symbol.asyncIterator]() { yield Buffer.from('{"action":"install"}'); } };
     req.headers = { host: 'localhost:1234', 'content-type': 'application/json', ...extra.headers };
     const res = { writeHead(code) { this.code = code; }, end(body) { this.body = JSON.parse(body); } };
-    await h.routes.get('/serena-manager/manage').handler(req, res); return res;
+    await h.routes.get('/serena-manager/manage').handler(req, res, peer); return res;
   }
+  const desktop = { id: 'desktop', principal: { kind: 'owner' } };
+  assert.equal((await request({}, { id: 'owner', principal: { kind: 'guest' } })).code, 403);
+  assert.equal((await request({}, desktop)).code, 200);
+  assert.equal((await request({ headers: { 'sec-fetch-site': 'cross-site' } }, desktop)).code, 403);
   assert.equal((await request()).code, 200);
   assert.equal((await request({ headers: { origin: 'https://foreign.test' } })).code, 403);
   assert.equal((await request({ headers: { 'sec-fetch-site': 'cross-site' } })).code, 403);
